@@ -25,6 +25,7 @@ static win32_capture_ctx_t *g_capture_ctx = NULL;
 #define QUACK_TRAY_SHORTCUT_CANCELLED (WM_APP + 3)
 #define QUACK_SHORTCUT_CANCEL_BUTTON 1
 #define UIA_SNAPSHOT_MAX_AGE_MS 500
+#define UIA_TEXT_CONTEXT_MAX_AGE_MS 300
 #define UIA_CARET_SETTLE_MS     75
 #define WIN32_MAX_SAFE_RETYPE  32
 
@@ -616,6 +617,119 @@ static void uia_note_edit(win32_capture_ctx_t *ctx, int caret_delta,
         return;
     }
     ctx->uia_expected_caret += caret_delta;
+}
+
+static bool class_prefix_ci(const char *name, const char *prefix)
+{
+    return name && prefix && _strnicmp(name, prefix, strlen(prefix)) == 0;
+}
+
+static int window_class_name(HWND hwnd, char *buffer, int size)
+{
+    if (!hwnd || !buffer || size <= 0) return 0;
+    int length = GetClassNameA(hwnd, buffer, size);
+    if (length < 0) length = 0;
+    if (length >= size) length = size - 1;
+    buffer[length] = '\0';
+    return length;
+}
+
+static bool text_control_class_name(const char *cls)
+{
+    return cls && (strcmp(cls, "Edit") == 0 ||
+                   class_prefix_ci(cls, "RichEdit") ||
+                   class_prefix_ci(cls, "Scintilla") ||
+                   class_prefix_ci(cls, "WindowsForms10.EDIT") ||
+                   class_prefix_ci(cls, "WindowsForms10.RichEdit") ||
+                   class_prefix_ci(cls, "ThunderTextBox") ||
+                   class_prefix_ci(cls, "ThunderRT6TextBox"));
+}
+
+static bool terminal_class_name(const char *cls)
+{
+    return cls && (strcmp(cls, "ConsoleWindowClass") == 0 ||
+                   strcmp(cls, "CASCADIA_HOSTING_WINDOW_CLASS") == 0 ||
+                   _stricmp(cls, "mintty") == 0 ||
+                   _strnicmp(cls, "PuTTY", 5) == 0);
+}
+
+/* Only compose in an editable text field with a live UIA caret. Games and
+ * raw-input apps rarely expose TextPattern2, so their keys pass through. */
+static bool uia_snapshot_allows_compose(win32_capture_ctx_t *ctx)
+{
+    win32_uia_snapshot_t snapshot;
+    if (!win32_uia_get_snapshot(&ctx->uia, &snapshot)) return false;
+    if (!snapshot.available || !snapshot.editable) return false;
+
+    ULONGLONG now = GetTickCount64();
+    if (snapshot.sampled_at_ms == 0 || now < snapshot.sampled_at_ms ||
+        now - snapshot.sampled_at_ms > UIA_TEXT_CONTEXT_MAX_AGE_MS) {
+        return false;
+    }
+
+    HWND foreground = GetForegroundWindow();
+    if (!foreground) return false;
+    if (snapshot.password && !ctx->config->enable_password) return false;
+
+    char root_class[128];
+    root_class[0] = '\0';
+    window_class_name(foreground, root_class, (int)sizeof(root_class));
+    if (!ctx->config->enable_terminal && terminal_class_name(root_class)) {
+        return false;
+    }
+    return true;
+}
+
+/* Fallback for classic Win32 text controls that may not publish a UIA caret. */
+static bool focused_class_allows_compose(win32_capture_ctx_t *ctx)
+{
+    HWND foreground = GetForegroundWindow();
+    if (!foreground) return false;
+    DWORD thread_id = GetWindowThreadProcessId(foreground, NULL);
+    if (!thread_id) return false;
+
+    GUITHREADINFO info;
+    ZeroMemory(&info, sizeof(info));
+    info.cbSize = sizeof(info);
+    if (!GetGUIThreadInfo(thread_id, &info)) return false;
+    HWND focus = info.hwndFocus ? info.hwndFocus : info.hwndCaret;
+
+    char focus_class[128];
+    char root_class[128];
+    focus_class[0] = '\0';
+    root_class[0] = '\0';
+    window_class_name(focus, focus_class, (int)sizeof(focus_class));
+    window_class_name(foreground, root_class, (int)sizeof(root_class));
+
+    if (text_control_class_name(focus_class)) {
+        if (strcmp(focus_class, "Edit") == 0 &&
+            (GetWindowLongPtrA(focus, GWL_STYLE) & ES_PASSWORD) &&
+            !ctx->config->enable_password) {
+            return false;
+        }
+        return true;
+    }
+    if (ctx->config->enable_terminal &&
+        (terminal_class_name(focus_class) || terminal_class_name(root_class))) {
+        return true;
+    }
+    return false;
+}
+
+static bool should_compose_text(win32_capture_ctx_t *ctx)
+{
+    if (ctx->text_context_mode == 1) return true;
+    if (ctx->text_context_mode == 2) return false;
+    if (ctx->config && !ctx->config->text_fields_only) return true;
+    return uia_snapshot_allows_compose(ctx) ||
+           focused_class_allows_compose(ctx);
+}
+
+static bool result_is_unchanged_char(const telex_result_t *result,
+                                     uint32_t typed_cp)
+{
+    return result && result->backspace_count == 0 &&
+           result->output_len == 1 && result->output[0] == typed_cp;
 }
 
 static bool is_printable_vk(DWORD vk)
@@ -1250,7 +1364,12 @@ static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lP
     /* Space key */
     if (vk == VK_SPACE) {
         if (is_down) {
-            telex_commit_word(g_capture_ctx->tctx);
+            if (should_compose_text(g_capture_ctx)) {
+                telex_commit_word(g_capture_ctx->tctx);
+            } else if (g_capture_ctx->tctx->word_len > 0) {
+                telex_reset_tracking(g_capture_ctx->tctx);
+                uia_invalidate_caret(g_capture_ctx);
+            }
             uia_note_edit(g_capture_ctx, 1, true);
         }
         return CallNextHookEx(g_capture_ctx->hook, nCode, wParam, lParam);
@@ -1259,10 +1378,24 @@ static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lP
     /* Backspace key */
     if (vk == VK_BACK) {
         if (is_down) {
+            if (!should_compose_text(g_capture_ctx)) {
+                if (g_capture_ctx->tctx->word_len > 0) {
+                    telex_reset_tracking(g_capture_ctx->tctx);
+                }
+                uia_invalidate_caret(g_capture_ctx);
+                g_capture_ctx->backspace_keydown_swallowed = false;
+                return CallNextHookEx(g_capture_ctx->hook, nCode, wParam, lParam);
+            }
             telex_result_t result = telex_handle_backspace(g_capture_ctx->tctx);
             if (result.action == ACT_BKSP_OUTPUT) {
                 if (!is_safe_retype_result(&result)) {
                     telex_reset_tracking(g_capture_ctx->tctx);
+                    g_capture_ctx->backspace_keydown_swallowed = false;
+                    uia_note_edit(g_capture_ctx, -1, true);
+                    return CallNextHookEx(g_capture_ctx->hook, nCode, wParam, lParam);
+                }
+                if (result.backspace_count == 1 && result.output_len == 0) {
+                    /* Plain physical Backspace already produces this edit. */
                     g_capture_ctx->backspace_keydown_swallowed = false;
                     uia_note_edit(g_capture_ctx, -1, true);
                     return CallNextHookEx(g_capture_ctx->hook, nCode, wParam, lParam);
@@ -1333,8 +1466,20 @@ static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lP
     }
 
     if (is_down) {
+        /* Games, raw-input windows and non-text surfaces must receive the
+         * physical key itself. Only compose when an editable text field is
+         * focused (or the user explicitly opted into composing everywhere). */
+        if (!should_compose_text(g_capture_ctx)) {
+            if (g_capture_ctx->tctx->word_len > 0) {
+                telex_reset_tracking(g_capture_ctx->tctx);
+                uia_invalidate_caret(g_capture_ctx);
+            }
+            return CallNextHookEx(g_capture_ctx->hook, nCode, wParam, lParam);
+        }
+
         uint16_t code = vk_to_telex_keycode(vk);
         bool is_upper = (shift_down ^ caps_on) != 0;
+        uint32_t typed_cp = (uint32_t)(is_upper ? vk : (vk + ('a' - 'A')));
         telex_result_t result = telex_process(g_capture_ctx->tctx, code, true, is_upper);
 
         switch (result.action) {
@@ -1343,6 +1488,13 @@ static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lP
             return 1; /* Swallow */
 
         case ACT_OUTPUT:
+            if (result_is_unchanged_char(&result, typed_cp)) {
+                /* The engine output is exactly the physical character: let the
+                 * real key through so scancodes, key-up, auto-repeat and raw
+                 * input consumers keep working. */
+                uia_note_edit(g_capture_ctx, 1, true);
+                return CallNextHookEx(g_capture_ctx->hook, nCode, wParam, lParam);
+            }
             if (result.output_len > 0) {
                 int inject_result = win32_inject_string(g_capture_ctx->ictx,
                                                         result.output,
@@ -1358,6 +1510,10 @@ static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lP
         case ACT_BKSP_OUTPUT:
             if (!is_safe_retype_result(&result)) {
                 telex_reset_tracking(g_capture_ctx->tctx);
+                uia_note_edit(g_capture_ctx, 1, true);
+                return CallNextHookEx(g_capture_ctx->hook, nCode, wParam, lParam);
+            }
+            if (result_is_unchanged_char(&result, typed_cp)) {
                 uia_note_edit(g_capture_ctx, 1, true);
                 return CallNextHookEx(g_capture_ctx->hook, nCode, wParam, lParam);
             }

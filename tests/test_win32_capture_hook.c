@@ -82,6 +82,8 @@ int main(void)
     ctx.ictx = &inject;
     ctx.config = &config;
     ctx.vn_enabled = 1;
+    /* Unit tests have no editable text field focused; force compose mode. */
+    ctx.text_context_mode = 1;
     ctx.foreground_identity_initialized = true;
     ctx.foreground_window = GetForegroundWindow();
     GetWindowThreadProcessId(ctx.foreground_window, &ctx.foreground_process_id);
@@ -314,11 +316,69 @@ int main(void)
 
     ctx.physical_left_win = true;
     TrayWindowProc(NULL, WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK, 0);
-    if (ctx.physical_left_win || send_vk('A', true) != 1) {
+    reset_text_and_composition(&telex);
+    LRESULT resumed = send_vk('A', true);
+    send_vk('A', false);
+    if (ctx.physical_left_win || resumed != 0 || telex.word_len != 1) {
         fputs("Vietnamese processing did not resume after session unlock.\n",
               stderr);
         return 1;
     }
     puts("Win+L session transitions clear stale key state and resume Telex.");
+
+    /* An unchanged physical letter must pass through to the target window. */
+    reset_text_and_composition(&telex);
+    LRESULT first = send_vk('A', true);
+    send_vk('A', false);
+    if (first == 1 || wcscmp(screen_text, L"a") != 0) {
+        fputs("Unchanged letter was swallowed instead of passed through.\n",
+              stderr);
+        return 1;
+    }
+    LRESULT tone = send_vk('S', true);
+    send_vk('S', false);
+    if (tone != 1 || wcscmp(screen_text, L"\u00e1") != 0) {
+        fwprintf(stderr, L"as did not compose to á: '%ls'.\n", screen_text);
+        return 1;
+    }
+    puts("Unchanged letter passes through; transformed key is composed.");
+
+    /* Plain Backspace that needs no rewrite must pass through physically. */
+    reset_text_and_composition(&telex);
+    type_vk('A');
+    LRESULT back = send_vk(VK_BACK, true);
+    send_vk(VK_BACK, false);
+    if (back == 1 || screen_length != 0) {
+        fputs("Plain Backspace was swallowed or did not delete.\n", stderr);
+        return 1;
+    }
+    puts("Plain Backspace passes through.");
+
+    /* Outside text fields (games/raw input), all letters pass through raw. */
+    ctx.text_context_mode = 2;
+    reset_text_and_composition(&telex);
+    const DWORD game_keys[] = {'A', 'W', 'S', 'D', 'S', 'A'};
+    for (size_t i = 0; i < sizeof(game_keys) / sizeof(game_keys[0]); i++) {
+        LRESULT key_result = send_vk(game_keys[i], true);
+        send_vk(game_keys[i], false);
+        if (key_result == 1) {
+            fputs("Letter was swallowed outside a text field.\n", stderr);
+            return 1;
+        }
+    }
+    if (wcscmp(screen_text, L"awsdsa") != 0) {
+        fwprintf(stderr, L"Non-text keys changed: '%ls'.\n", screen_text);
+        return 1;
+    }
+    LRESULT game_space = send_vk(VK_SPACE, true);
+    send_vk(VK_SPACE, false);
+    if (game_space == 1) {
+        fputs("Space was swallowed outside a text field.\n", stderr);
+        return 1;
+    }
+    ctx.text_context_mode = 1;
+    puts("Non-text context passes every key through untouched.");
+
+    /* Password/class helper checks don't crash without a foreground target. */
     return 0;
 }

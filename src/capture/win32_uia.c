@@ -52,6 +52,23 @@ static ULONGLONG element_runtime_id_hash(IUIAutomationElement *element)
     return hash;
 }
 
+static bool read_bool_property(IUIAutomationElement *element,
+                               PROPERTYID property, bool *value)
+{
+    VARIANT var;
+    bool supported = false;
+
+    if (!element || !value) return false;
+    VariantInit(&var);
+    if (SUCCEEDED(IUIAutomationElement_GetCurrentPropertyValue(
+            element, property, &var)) && var.vt == VT_BOOL) {
+        *value = var.boolVal != VARIANT_FALSE;
+        supported = true;
+    }
+    VariantClear(&var);
+    return supported;
+}
+
 static void query_focused_text(IUIAutomation *automation,
                                win32_uia_snapshot_t *snapshot)
 {
@@ -106,6 +123,20 @@ static void query_focused_text(IUIAutomation *automation,
         goto done;
     }
     runtime_id_hash = element_runtime_id_hash(element);
+
+    {
+        bool password = false;
+        bool read_only = false;
+        bool enabled = true;
+        bool has_read_only = read_bool_property(
+            element, UIA_ValueIsReadOnlyPropertyId, &read_only);
+        bool has_enabled = read_bool_property(
+            element, UIA_IsEnabledPropertyId, &enabled);
+        snapshot->password = read_bool_property(
+            element, UIA_IsPasswordPropertyId, &password) && password;
+        snapshot->editable = (!has_read_only || !read_only) &&
+                             (!has_enabled || enabled);
+    }
 
     if (FAILED(IUIAutomationTextPattern2_GetCaretRange(
             text_pattern, &caret_active, &caret)) || !caret || !caret_active) {

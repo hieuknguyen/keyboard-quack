@@ -18,5 +18,10 @@ enable_terminal = true
 # Enable Vietnamese input in password fields (NOT recommended)
 enable_password = false
 
+# Only compose Vietnamese in editable text fields. Physical keys pass
+# through untouched in games and raw-input apps. Disable only if you need
+# Telex in an app whose text field cannot be detected.
+text_fields_only = true
+
 # Debug mode (verbose logging)
 debug = false

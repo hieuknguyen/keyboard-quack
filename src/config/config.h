@@ -48,6 +48,10 @@ typedef struct {
     /* Enable in password fields */
     bool enable_password;
 
+    /* Only compose Vietnamese inside editable text fields. Keys pass
+     * through untouched in games and raw-input apps. */
+    bool text_fields_only;
+
     /* Debug mode */
     bool debug;
 

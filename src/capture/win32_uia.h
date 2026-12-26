@@ -10,6 +10,10 @@
 
 typedef struct {
     bool available;
+    /* Focused element accepts editable text (not read-only/disabled). */
+    bool editable;
+    /* Focused element is a password field. */
+    bool password;
     bool has_selection;
     DWORD process_id;
     HWND element_window;

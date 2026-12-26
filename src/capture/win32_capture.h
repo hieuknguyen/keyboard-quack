@@ -51,6 +51,9 @@ typedef struct {
     bool               suppress_modifier_keyup[256];
     volatile int       running;
     int                vn_enabled;
+    /* 0 = detect editable text focus, 1 = force compose (tests),
+     * 2 = force pass-through (tests). */
+    int                text_context_mode;
     int                ctrl_shift_latched;
     bool               tray_icon_visible;
     bool               shortcut_recording;
