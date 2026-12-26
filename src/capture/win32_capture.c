@@ -21,9 +21,16 @@ static win32_capture_ctx_t *g_capture_ctx = NULL;
 #define QUACK_TRAY_UPDATE 1005
 #define QUACK_TRAY_SET_SHORTCUT 1006
 #define QUACK_TRAY_CLEAR_SHORTCUT 1007
+#define QUACK_TRAY_SETTINGS 1008
 #define QUACK_TRAY_SHORTCUT_CAPTURED (WM_APP + 2)
 #define QUACK_TRAY_SHORTCUT_CANCELLED (WM_APP + 3)
 #define QUACK_SHORTCUT_CANCEL_BUTTON 1
+#define QUACK_SETTINGS_DIALOG_CLASS "KeyboardQuackSettingsDialog"
+#define QUACK_SETTINGS_TERMINAL 2101
+#define QUACK_SETTINGS_PASSWORD 2102
+#define QUACK_SETTINGS_TEXT_FIELDS 2103
+#define QUACK_SETTINGS_INJECTED 2104
+#define QUACK_SETTINGS_STARTUP 2105
 #define UIA_SNAPSHOT_MAX_AGE_MS 500
 #define UIA_TEXT_CONTEXT_MAX_AGE_MS 300
 #define UIA_TEXT_CONTEXT_MAX_STALE_MS 5000
@@ -843,6 +850,199 @@ static void close_shortcut_capture(void)
     }
 }
 
+static HWND create_settings_control(HWND parent, const char *class_name,
+                                    const char *text, DWORD style, int x, int y,
+                                    int width, int height, int id)
+{
+    HWND control = CreateWindowExA(0, class_name, text,
+                                   WS_CHILD | WS_VISIBLE | style,
+                                   x, y, width, height, parent,
+                                   (HMENU)(INT_PTR)id,
+                                   GetModuleHandleA(NULL), NULL);
+    if (control) {
+        SendMessageA(control, WM_SETFONT,
+                     (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
+    }
+    return control;
+}
+
+static bool settings_checkbox_checked(HWND dialog, int id)
+{
+    return SendDlgItemMessageA(dialog, id, BM_GETCHECK, 0, 0) == BST_CHECKED;
+}
+
+static void save_settings_dialog(HWND dialog)
+{
+    if (!g_capture_ctx) return;
+
+    quack_config_t old_config = *g_capture_ctx->config;
+    quack_config_t next = old_config;
+    next.enable_terminal = settings_checkbox_checked(dialog, QUACK_SETTINGS_TERMINAL);
+    next.enable_password = settings_checkbox_checked(dialog, QUACK_SETTINGS_PASSWORD);
+    next.text_fields_only = settings_checkbox_checked(dialog, QUACK_SETTINGS_TEXT_FIELDS);
+    next.accept_injected_input = settings_checkbox_checked(dialog, QUACK_SETTINGS_INJECTED);
+
+    bool startup_enabled = false;
+    (void)get_startup_enabled(&startup_enabled);
+    bool want_startup = settings_checkbox_checked(dialog, QUACK_SETTINGS_STARTUP);
+    if (want_startup != startup_enabled) {
+        DWORD error = set_startup_enabled(want_startup);
+        if (error != ERROR_SUCCESS) {
+            show_startup_error(dialog, error);
+            return;
+        }
+    }
+    next.auto_start = want_startup;
+
+    if (config_save(&next, NULL) != 0) {
+        if (want_startup != startup_enabled) {
+            (void)set_startup_enabled(startup_enabled);
+        }
+        MessageBoxA(dialog, "Could not save settings to the config file.",
+                    "keyboard-quack", MB_OK | MB_ICONERROR);
+        return;
+    }
+
+    *g_capture_ctx->config = next;
+    g_capture_ctx->ctrl_shift_latched = 0;
+    telex_reset_tracking(g_capture_ctx->tctx);
+    uia_invalidate_caret(g_capture_ctx);
+    DestroyWindow(dialog);
+}
+
+static LRESULT CALLBACK SettingsDialogProc(HWND hwnd, UINT message,
+                                           WPARAM wParam, LPARAM lParam)
+{
+    (void)lParam;
+    switch (message) {
+    case WM_CREATE:
+        return 0;
+    case WM_COMMAND:
+        if (LOWORD(wParam) == IDOK) {
+            save_settings_dialog(hwnd);
+            return 0;
+        }
+        if (LOWORD(wParam) == IDCANCEL) {
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        return 0;
+    case WM_CLOSE:
+        DestroyWindow(hwnd);
+        return 0;
+    case WM_DESTROY:
+        if (g_capture_ctx && g_capture_ctx->settings_dialog == hwnd) {
+            g_capture_ctx->settings_dialog = NULL;
+        }
+        return 0;
+    default:
+        return DefWindowProcA(hwnd, message, wParam, lParam);
+    }
+}
+
+static void open_settings_dialog(HWND owner)
+{
+    (void)owner;
+    if (!g_capture_ctx) return;
+    if (g_capture_ctx->settings_dialog &&
+        IsWindow(g_capture_ctx->settings_dialog)) {
+        ShowWindow(g_capture_ctx->settings_dialog, SW_SHOW);
+        SetForegroundWindow(g_capture_ctx->settings_dialog);
+        return;
+    }
+
+    WNDCLASSEXA window_class;
+    ZeroMemory(&window_class, sizeof(window_class));
+    window_class.cbSize = sizeof(window_class);
+    window_class.lpfnWndProc = SettingsDialogProc;
+    window_class.hInstance = GetModuleHandleA(NULL);
+    window_class.hIcon = LoadIconA(NULL, IDI_APPLICATION);
+    window_class.hCursor = LoadCursor(NULL, IDC_ARROW);
+    window_class.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+    window_class.lpszClassName = QUACK_SETTINGS_DIALOG_CLASS;
+    if (!RegisterClassExA(&window_class) &&
+        GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+        MessageBoxA(NULL, "Could not open settings.", "keyboard-quack",
+                    MB_OK | MB_ICONERROR);
+        return;
+    }
+
+    const int width = 470;
+    const int height = 360;
+    HMONITOR monitor = MonitorFromPoint((POINT){0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO monitor_info;
+    ZeroMemory(&monitor_info, sizeof(monitor_info));
+    monitor_info.cbSize = sizeof(monitor_info);
+    int left = (GetSystemMetrics(SM_CXSCREEN) - width) / 2;
+    int top = (GetSystemMetrics(SM_CYSCREEN) - height) / 2;
+    if (monitor && GetMonitorInfoA(monitor, &monitor_info)) {
+        left = monitor_info.rcWork.left +
+               ((monitor_info.rcWork.right - monitor_info.rcWork.left) - width) / 2;
+        top = monitor_info.rcWork.top +
+              ((monitor_info.rcWork.bottom - monitor_info.rcWork.top) - height) / 2;
+    }
+
+    HWND dialog = CreateWindowExA(
+        WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT,
+        QUACK_SETTINGS_DIALOG_CLASS, "keyboard-quack settings",
+        WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
+        left, top, width, height, NULL, NULL, GetModuleHandleA(NULL), NULL);
+    if (!dialog) {
+        MessageBoxA(NULL, "Could not open settings.", "keyboard-quack",
+                    MB_OK | MB_ICONERROR);
+        return;
+    }
+    g_capture_ctx->settings_dialog = dialog;
+
+    const quack_config_t *config = g_capture_ctx->config;
+    bool startup_enabled = false;
+    (void)get_startup_enabled(&startup_enabled);
+
+    const int label_width = 420;
+    create_settings_control(dialog, "BUTTON",
+        "Enable Vietnamese in terminal", BS_AUTOCHECKBOX | WS_TABSTOP,
+        20, 18, label_width, 24, QUACK_SETTINGS_TERMINAL);
+    create_settings_control(dialog, "BUTTON",
+        "Enable Vietnamese in password fields", BS_AUTOCHECKBOX | WS_TABSTOP,
+        20, 46, label_width, 24, QUACK_SETTINGS_PASSWORD);
+    create_settings_control(dialog, "BUTTON",
+        "Only compose Vietnamese in editable text fields (keeps games working)",
+        BS_AUTOCHECKBOX | WS_TABSTOP,
+        20, 74, label_width, 24, QUACK_SETTINGS_TEXT_FIELDS);
+    create_settings_control(dialog, "BUTTON",
+        "Accept injected input (type Vietnamese through remote-desktop on this PC)",
+        BS_AUTOCHECKBOX | WS_TABSTOP,
+        20, 102, label_width, 24, QUACK_SETTINGS_INJECTED);
+    create_settings_control(dialog, "BUTTON",
+        "Start keyboard-quack with Windows", BS_AUTOCHECKBOX | WS_TABSTOP,
+        20, 130, label_width, 24, QUACK_SETTINGS_STARTUP);
+
+    CheckDlgButton(dialog, QUACK_SETTINGS_TERMINAL,
+                   config->enable_terminal ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(dialog, QUACK_SETTINGS_PASSWORD,
+                   config->enable_password ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(dialog, QUACK_SETTINGS_TEXT_FIELDS,
+                   config->text_fields_only ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(dialog, QUACK_SETTINGS_INJECTED,
+                   config->accept_injected_input ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(dialog, QUACK_SETTINGS_STARTUP,
+                   startup_enabled ? BST_CHECKED : BST_UNCHECKED);
+
+    create_settings_control(dialog, "STATIC",
+        "Changes are saved to config.toml and applied immediately.\r\n"
+        "Accept injected input must be enabled on the controlled PC for remote-desktop.",
+        SS_LEFT, 20, 166, label_width, 50, 0);
+
+    create_settings_control(dialog, "BUTTON", "Save",
+        BS_DEFPUSHBUTTON | WS_TABSTOP, 256, 236, 90, 28, IDOK);
+    create_settings_control(dialog, "BUTTON", "Cancel",
+        BS_PUSHBUTTON | WS_TABSTOP, 354, 236, 90, 28, IDCANCEL);
+
+    ShowWindow(dialog, SW_SHOW);
+    UpdateWindow(dialog);
+    SetForegroundWindow(dialog);
+}
+
 static void show_tray_menu(HWND hwnd)
 {
     HMENU menu = CreatePopupMenu();
@@ -855,6 +1055,7 @@ static void show_tray_menu(HWND hwnd)
         ? "Disable Vietnamese"
         : "Enable Vietnamese";
     AppendMenuA(menu, MF_STRING, QUACK_TRAY_TOGGLE, toggle_text);
+    AppendMenuA(menu, MF_STRING, QUACK_TRAY_SETTINGS, "Settings...");
     HMENU shortcut_menu = CreatePopupMenu();
     if (shortcut_menu) {
         AppendMenuA(shortcut_menu, MF_STRING, QUACK_TRAY_SET_SHORTCUT,
@@ -894,6 +1095,8 @@ static void show_tray_menu(HWND hwnd)
 
     if (command == QUACK_TRAY_TOGGLE) {
         win32_capture_set_enabled(g_capture_ctx, !g_capture_ctx->vn_enabled);
+    } else if (command == QUACK_TRAY_SETTINGS) {
+        open_settings_dialog(hwnd);
     } else if (command == QUACK_TRAY_SET_SHORTCUT) {
         start_shortcut_capture(hwnd);
     } else if (command == QUACK_TRAY_CLEAR_SHORTCUT) {
@@ -1649,6 +1852,10 @@ int win32_capture_run_loop(win32_capture_ctx_t *ctx)
         if (bRet <= 0) {
             break;
         }
+        if (ctx->settings_dialog && IsWindow(ctx->settings_dialog) &&
+            IsDialogMessageA(ctx->settings_dialog, &msg)) {
+            continue;
+        }
         TranslateMessage(&msg);
         DispatchMessageA(&msg);
     }
@@ -1669,6 +1876,10 @@ void win32_capture_cleanup(win32_capture_ctx_t *ctx)
         ctx->shortcut_recording = false;
         DestroyWindow(ctx->shortcut_dialog);
         ctx->shortcut_dialog = NULL;
+    }
+    if (ctx->settings_dialog) {
+        DestroyWindow(ctx->settings_dialog);
+        ctx->settings_dialog = NULL;
     }
     if (ctx->tray_icon_visible) {
         Shell_NotifyIconA(NIM_DELETE, &ctx->tray_icon_data);
