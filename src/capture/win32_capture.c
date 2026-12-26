@@ -26,6 +26,7 @@ static win32_capture_ctx_t *g_capture_ctx = NULL;
 #define QUACK_SHORTCUT_CANCEL_BUTTON 1
 #define UIA_SNAPSHOT_MAX_AGE_MS 500
 #define UIA_TEXT_CONTEXT_MAX_AGE_MS 300
+#define UIA_TEXT_CONTEXT_MAX_STALE_MS 5000
 #define UIA_CARET_SETTLE_MS     75
 #define WIN32_MAX_SAFE_RETYPE  32
 
@@ -653,23 +654,42 @@ static bool terminal_class_name(const char *cls)
                    _strnicmp(cls, "PuTTY", 5) == 0);
 }
 
-/* Only compose in an editable text field with a live UIA caret. Games and
- * raw-input apps rarely expose TextPattern2, so their keys pass through. */
+/* Only compose when the focused UIA element is an editable text control.
+ * Games and canvas surfaces expose read-only Window/Document elements or no
+ * text pattern at all, so their keys pass through. */
 static bool uia_snapshot_allows_compose(win32_capture_ctx_t *ctx)
 {
     win32_uia_snapshot_t snapshot;
     if (!win32_uia_get_snapshot(&ctx->uia, &snapshot)) return false;
-    if (!snapshot.available || !snapshot.editable) return false;
-
-    ULONGLONG now = GetTickCount64();
-    if (snapshot.sampled_at_ms == 0 || now < snapshot.sampled_at_ms ||
-        now - snapshot.sampled_at_ms > UIA_TEXT_CONTEXT_MAX_AGE_MS) {
-        return false;
-    }
+    if (!snapshot.editable) return false;
+    if (snapshot.password && !ctx->config->enable_password) return false;
 
     HWND foreground = GetForegroundWindow();
     if (!foreground) return false;
-    if (snapshot.password && !ctx->config->enable_password) return false;
+
+    DWORD foreground_pid = 0;
+    GetWindowThreadProcessId(foreground, &foreground_pid);
+    bool same_app = foreground_pid != 0 &&
+                    foreground_pid == snapshot.process_id;
+    bool same_window = false;
+    if (snapshot.element_window && IsWindow(snapshot.element_window)) {
+        same_window = snapshot.element_window == foreground ||
+                      GetAncestor(snapshot.element_window, GA_ROOT) == foreground ||
+                      IsChild(foreground, snapshot.element_window);
+    }
+
+    ULONGLONG now = GetTickCount64();
+    ULONGLONG age = (snapshot.sampled_at_ms != 0 &&
+                     now >= snapshot.sampled_at_ms)
+                        ? now - snapshot.sampled_at_ms
+                        : ~(ULONGLONG)0;
+    bool fresh = age <= UIA_TEXT_CONTEXT_MAX_AGE_MS;
+    /* UIA providers can block for seconds; keep trusting the last snapshot
+     * while focus stays in the same app/window, but drop it on app switch. */
+    if (!((same_app && age <= UIA_TEXT_CONTEXT_MAX_STALE_MS) ||
+          same_window || fresh)) {
+        return false;
+    }
 
     char root_class[128];
     root_class[0] = '\0';

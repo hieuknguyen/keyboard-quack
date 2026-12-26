@@ -69,6 +69,49 @@ static bool read_bool_property(IUIAutomationElement *element,
     return supported;
 }
 
+/* True when the element itself is an editable text control. Chromium-based
+ * apps expose TextPattern/ValuePattern on focused inputs but no TextPattern2
+ * caret, so this check must not depend on TextPattern2. */
+static bool editable_text_element(IUIAutomationElement *element,
+                                  bool *is_password)
+{
+    int control_type = 0;
+    bool text_available = false;
+    bool value_available = false;
+    bool read_only = false;
+    bool enabled = true;
+    bool password = false;
+
+    if (!element) return false;
+    if (FAILED(IUIAutomationElement_get_CurrentControlType(element,
+                                                           &control_type))) {
+        return false;
+    }
+    if (control_type != UIA_EditControlTypeId &&
+        control_type != UIA_DocumentControlTypeId &&
+        control_type != UIA_ComboBoxControlTypeId) {
+        return false;
+    }
+    bool has_text = read_bool_property(
+        element, UIA_IsTextPatternAvailablePropertyId, &text_available) &&
+        text_available;
+    bool has_value = read_bool_property(
+        element, UIA_IsValuePatternAvailablePropertyId, &value_available) &&
+        value_available;
+    if (!has_text && !has_value) return false;
+    if (read_bool_property(element, UIA_ValueIsReadOnlyPropertyId, &read_only) &&
+        read_only) {
+        return false;
+    }
+    if (read_bool_property(element, UIA_IsEnabledPropertyId, &enabled) &&
+        !enabled) {
+        return false;
+    }
+    (void)read_bool_property(element, UIA_IsPasswordPropertyId, &password);
+    if (is_password) *is_password = password;
+    return true;
+}
+
 static void query_focused_text(IUIAutomation *automation,
                                win32_uia_snapshot_t *snapshot)
 {
@@ -88,14 +131,26 @@ static void query_focused_text(IUIAutomation *automation,
     UIA_HWND native_window = NULL;
     int process_id = 0;
     ULONGLONG runtime_id_hash = 0;
+    /* Keep the worker's query-start timestamp across the reset so callers can
+     * tell how old this snapshot is. */
+    ULONGLONG sampled_at_ms = snapshot->sampled_at_ms;
 
     ZeroMemory(snapshot, sizeof(*snapshot));
+    snapshot->sampled_at_ms = sampled_at_ms;
 
     if (FAILED(IUIAutomation_GetFocusedElement(automation, &element)) || !element)
         goto done;
 
     /* Some providers put focus on a child node and expose TextPattern2 above it. */
     for (int depth = 0; depth < 8; depth++) {
+        if (!snapshot->editable) {
+            bool password = false;
+            if (editable_text_element(element, &password)) {
+                snapshot->editable = true;
+                snapshot->password = password;
+            }
+        }
+
         HRESULT pattern_result = IUIAutomationElement_GetCurrentPatternAs(
             element, UIA_TextPattern2Id, &IID_IUIAutomationTextPattern2,
             (void **)&text_pattern);
@@ -105,38 +160,28 @@ static void query_focused_text(IUIAutomation *automation,
 
         if (!walker && FAILED(IUIAutomation_get_ControlViewWalker(
                                   automation, &walker))) {
-            goto done;
+            break;
         }
         IUIAutomationElement *parent = NULL;
         if (FAILED(IUIAutomationTreeWalker_GetParentElement(
                 walker, element, &parent)) || !parent) {
-            goto done;
+            break;
         }
         IUIAutomationElement_Release(element);
         element = parent;
     }
-    if (!text_pattern) goto done;
 
-    if (FAILED(IUIAutomationElement_get_CurrentProcessId(element, &process_id)) ||
-        FAILED(IUIAutomationElement_get_CurrentNativeWindowHandle(element,
-                                                                   &native_window))) {
+    /* Record identity even when the provider has no TextPattern2 caret. */
+    if (FAILED(IUIAutomationElement_get_CurrentProcessId(element, &process_id)))
         goto done;
-    }
+    (void)IUIAutomationElement_get_CurrentNativeWindowHandle(element,
+                                                             &native_window);
     runtime_id_hash = element_runtime_id_hash(element);
+    snapshot->process_id = (DWORD)process_id;
+    snapshot->element_window = (HWND)native_window;
+    snapshot->element_runtime_id = runtime_id_hash;
 
-    {
-        bool password = false;
-        bool read_only = false;
-        bool enabled = true;
-        bool has_read_only = read_bool_property(
-            element, UIA_ValueIsReadOnlyPropertyId, &read_only);
-        bool has_enabled = read_bool_property(
-            element, UIA_IsEnabledPropertyId, &enabled);
-        snapshot->password = read_bool_property(
-            element, UIA_IsPasswordPropertyId, &password) && password;
-        snapshot->editable = (!has_read_only || !read_only) &&
-                             (!has_enabled || enabled);
-    }
+    if (!text_pattern) goto done;
 
     if (FAILED(IUIAutomationTextPattern2_GetCaretRange(
             text_pattern, &caret_active, &caret)) || !caret || !caret_active) {
@@ -177,9 +222,6 @@ static void query_focused_text(IUIAutomation *automation,
     }
 
     snapshot->available = true;
-    snapshot->process_id = (DWORD)process_id;
-    snapshot->element_window = (HWND)native_window;
-    snapshot->element_runtime_id = runtime_id_hash;
     snapshot->caret_offset = (LONG)moved;
 
     /* Keep a bounded copy of the text immediately before the caret. */

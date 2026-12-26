@@ -9,8 +9,10 @@
 #define WIN32_UIA_TEXT_CAP 257
 
 typedef struct {
+    /* TextPattern2 caret snapshot is available (used for caret tracking). */
     bool available;
-    /* Focused element accepts editable text (not read-only/disabled). */
+    /* Focused element is an editable Edit/Document control (not read-only,
+     * enabled). Independent of whether TextPattern2 caret is exposed. */
     bool editable;
     /* Focused element is a password field. */
     bool password;
