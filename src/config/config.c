@@ -272,6 +272,7 @@ void config_defaults(quack_config_t *cfg)
     cfg->enable_terminal = true;
     cfg->enable_password = false;
     cfg->text_fields_only = true;
+    cfg->accept_injected_input = false;
     cfg->debug = false;
 }
 
@@ -357,6 +358,8 @@ int config_load(quack_config_t *cfg, const char *path)
                 cfg->enable_password = (strcmp(vstart, "true") == 0);
             } else if (strcmp(key, "text_fields_only") == 0) {
                 cfg->text_fields_only = (strcmp(vstart, "true") == 0);
+            } else if (strcmp(key, "accept_injected_input") == 0) {
+                cfg->accept_injected_input = (strcmp(vstart, "true") == 0);
             } else if (strcmp(key, "debug") == 0) {
                 cfg->debug = (strcmp(vstart, "true") == 0);
             }
@@ -420,6 +423,7 @@ int config_save(const quack_config_t *cfg, const char *path)
     fprintf(f, "enable_terminal = %s\n", cfg->enable_terminal ? "true" : "false");
     fprintf(f, "enable_password = %s\n", cfg->enable_password ? "true" : "false");
     fprintf(f, "text_fields_only = %s\n", cfg->text_fields_only ? "true" : "false");
+    fprintf(f, "accept_injected_input = %s\n", cfg->accept_injected_input ? "true" : "false");
     fprintf(f, "debug = %s\n", cfg->debug ? "true" : "false");
 
     fclose(f);

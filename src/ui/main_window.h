@@ -39,6 +39,7 @@ private:
     QCheckBox *show_tray_cb;
     QCheckBox *terminal_cb;
     QCheckBox *password_cb;
+    QCheckBox *accept_injected_cb;
     QCheckBox *debug_cb;
     QPushButton *save_btn;
     QPushButton *reset_btn;

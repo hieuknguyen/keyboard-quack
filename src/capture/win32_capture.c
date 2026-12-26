@@ -1212,8 +1212,11 @@ static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lP
 
     KBDLLHOOKSTRUCT *p = (KBDLLHOOKSTRUCT *)lParam;
 
-    /* Ignore events injected by keyboard-quack or other synthetic sources with our tag */
-    if ((p->flags & LLKHF_INJECTED) || (p->dwExtraInfo == (ULONG_PTR)QUACK_MAGIC_INJECT)) {
+    /* Always ignore keyboard-quack's own injected output. Other synthetic
+     * input (remote-desktop/enigo) is ignored unless the user opts in. */
+    if (p->dwExtraInfo == (ULONG_PTR)QUACK_MAGIC_INJECT ||
+        ((p->flags & LLKHF_INJECTED) &&
+         !g_capture_ctx->config->accept_injected_input)) {
         return CallNextHookEx(g_capture_ctx->hook, nCode, wParam, lParam);
     }
 

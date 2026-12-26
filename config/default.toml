@@ -23,5 +23,11 @@ enable_password = false
 # Telex in an app whose text field cannot be detected.
 text_fields_only = true
 
+# Process injected keyboard input (e.g. from remote-desktop / enigo) so
+# Vietnamese typing works on a remotely controlled PC. Enable this on the
+# machine being controlled; keyboard-quack's own injected output is always
+# ignored to avoid loops.
+accept_injected_input = false
+
 # Debug mode (verbose logging)
 debug = false

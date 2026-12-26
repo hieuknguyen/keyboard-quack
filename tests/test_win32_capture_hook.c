@@ -61,6 +61,23 @@ static void type_vk(DWORD vk)
     send_vk(vk, false);
 }
 
+static LRESULT send_injected_vk(DWORD vk, bool down)
+{
+    KBDLLHOOKSTRUCT key;
+    ZeroMemory(&key, sizeof(key));
+    key.vkCode = vk;
+    key.flags = LLKHF_INJECTED;
+    key.dwExtraInfo = 0;
+    LRESULT result = LowLevelKeyboardProc(HC_ACTION,
+                         down ? WM_KEYDOWN : WM_KEYUP, (LPARAM)&key);
+    if (down && result != 1) {
+        if (vk == VK_SPACE) screen_append(' ');
+        else if (vk == VK_BACK) screen_backspace(1);
+        else if (vk >= 'A' && vk <= 'Z') screen_append(vk + ('a' - 'A'));
+    }
+    return result;
+}
+
 static void reset_text_and_composition(telex_ctx_t *telex)
 {
     screen_length = 0;
@@ -378,6 +395,33 @@ int main(void)
     }
     ctx.text_context_mode = 1;
     puts("Non-text context passes every key through untouched.");
+
+    /* Remote-desktop injected keys are ignored by default. */
+    ctx.config->accept_injected_input = false;
+    reset_text_and_composition(&telex);
+    send_injected_vk('A', true);
+    send_injected_vk('A', false);
+    send_injected_vk('S', true);
+    send_injected_vk('S', false);
+    if (wcscmp(screen_text, L"as") != 0) {
+        fwprintf(stderr, L"Injected keys composed without opt-in: '%ls'.\n",
+                 screen_text);
+        return 1;
+    }
+    /* With opt-in, remote-desktop injected keys compose like local typing. */
+    ctx.config->accept_injected_input = true;
+    reset_text_and_composition(&telex);
+    send_injected_vk('A', true);
+    send_injected_vk('A', false);
+    LRESULT injected_tone = send_injected_vk('S', true);
+    send_injected_vk('S', false);
+    if (injected_tone != 1 || wcscmp(screen_text, L"\u00e1") != 0) {
+        fwprintf(stderr, L"Injected as did not compose to á: '%ls'.\n",
+                 screen_text);
+        return 1;
+    }
+    ctx.config->accept_injected_input = false;
+    puts("Injected input is ignored by default and composed when opted in.");
 
     /* Password/class helper checks don't crash without a foreground target. */
     return 0;

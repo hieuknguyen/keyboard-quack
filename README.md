@@ -64,6 +64,8 @@ Trong menu khay hệ thống, chọn **Check for updates** để kiểm tra GitH
 
 Trên Windows, bộ gõ chỉ xử lý Telex khi con trỏ đang ở trong ô nhập liệu thật (UI Automation `TextPattern`/`TextPattern2` hoặc control văn bản Win32 như `Edit`, `RichEdit`, `Scintilla`, terminal). Ở cửa sổ game, cửa sổ raw-input hay bề mặt không nhập văn bản, phím vật lý được chuyển thẳng nguyên vẹn (không bị nuốt), nên game nhận đủ `WM_KEYDOWN/WM_KEYUP`, scancode, phím giữ và phím nhả. Ngay trong ô nhập liệu, phím chữ chỉ bị nuốt khi Telex thực sự biến đổi ký tự (ví dụ `aa` → `â`, `as` → `á`); ký tự không đổi vẫn đi qua dưới dạng phím vật lý. Có thể tắt cơ chế nhận diện này bằng `text_fields_only = false` trong `config.toml` nếu cần gõ Telex trong ứng dụng lạ không được nhận diện là ô nhập liệu.
 
+Để gõ tiếng Việt qua **remote-desktop** (hoặc phần mềm điều khiển từ xa khác dùng SendInput), cài keyboard-quack trên **máy bị điều khiển (host)** và bật `accept_injected_input = true` trong `config.toml` (hoặc tick **Accept injected input (remote desktop)** trong `quack-config`). Phím do máy điều khiển gửi sang sẽ được soạn Telex ngay trên host theo đúng ô nhập liệu đang focus; phím do chính keyboard-quack sinh ra luôn được bỏ qua để tránh vòng lặp.
+
 Trên Windows, ứng dụng xóa trạng thái Telex khi chuyển cửa sổ ứng dụng, click chuột, hoặc khóa/mở khóa phiên Windows, phòng trường hợp vị trí con trỏ/vùng chọn đã đổi hay hệ thống không gửi đủ sự kiện nhả phím. UI Automation đồng bộ thêm vị trí con trỏ và vùng chọn khi control cung cấp `TextPattern2`; control không hỗ trợ thông tin này vẫn dùng theo dõi phím làm phương án dự phòng. Phím điều hướng cũng xóa trạng thái Telex cũ để tránh Backspace sửa nhầm chữ ở vị trí trước đó.
 
 ---

@@ -106,6 +106,9 @@ void MainWindow::setup_ui()
     password_cb = new QCheckBox("Enable in password fields");
     opt_layout->addWidget(password_cb);
 
+    accept_injected_cb = new QCheckBox("Accept injected input (remote desktop)");
+    opt_layout->addWidget(accept_injected_cb);
+
     debug_cb = new QCheckBox("Debug mode");
     opt_layout->addWidget(debug_cb);
 
@@ -151,6 +154,7 @@ void MainWindow::load_config()
     show_tray_cb->setChecked(config.show_tray);
     terminal_cb->setChecked(config.enable_terminal);
     password_cb->setChecked(config.enable_password);
+    accept_injected_cb->setChecked(config.accept_injected_input);
     debug_cb->setChecked(config.debug);
 }
 
@@ -177,6 +181,7 @@ void MainWindow::save_config()
     config.show_tray = show_tray_cb->isChecked();
     config.enable_terminal = terminal_cb->isChecked();
     config.enable_password = password_cb->isChecked();
+    config.accept_injected_input = accept_injected_cb->isChecked();
     config.debug = debug_cb->isChecked();
 
     if (config_save(&config, NULL) == 0) {

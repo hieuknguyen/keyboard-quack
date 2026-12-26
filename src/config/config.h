@@ -52,6 +52,10 @@ typedef struct {
      * through untouched in games and raw-input apps. */
     bool text_fields_only;
 
+    /* Process synthetic keyboard input (e.g. remote-desktop/enigo) as if it
+     * were typed locally, so Telex works on a remotely controlled PC. */
+    bool accept_injected_input;
+
     /* Debug mode */
     bool debug;
 
